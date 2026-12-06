@@ -72,6 +72,16 @@ a{color:var(--accent)}
 .chart .c i{display:block;width:100%;background:var(--bar);border-radius:4px 4px 0 0;min-height:0}
 .chart .c.neg i{background:var(--muted)}
 .chart .c.sel i{outline:2px solid var(--text);outline-offset:1px}
+.chart .c.part i{opacity:.4}
+.mlabels{display:flex;gap:2px;font-size:10.5px;color:var(--muted);text-align:center}
+.mlabels span{flex:1}
+.rupt{border-left:4px solid var(--line);padding:2px 0 2px 10px;margin:0 0 14px}
+.rupt.crit{border-color:var(--crit)}.rupt.warn{border-color:var(--warn)}.rupt.good{border-color:var(--good)}
+.rupt .h{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px}
+.rupt dl{display:grid;grid-template-columns:auto 1fr;gap:3px 10px;margin:6px 0 0;font-size:13.5px}
+.rupt dt{color:var(--text2);font-size:12.5px}.rupt dd{margin:0}
+.alt{background:var(--good-bg);border-radius:10px;padding:8px 10px;margin-top:8px;font-size:13.5px}
+.alt a{display:block;margin-top:4px;font-weight:600}
 .axis{display:flex;justify-content:space-between;font-size:11px;color:var(--muted)}
 .tip{min-height:20px;font-size:13px;color:var(--text2);margin-top:4px}
 .tip b{color:var(--text)}
@@ -102,7 +112,7 @@ a{color:var(--accent)}
 <section id="app" class="hidden">
   <header>
     <div class="searchrow">
-      <input id="q" type="search" inputmode="search" autocomplete="off" placeholder="N° produit, nom, ATC, réf. fournisseur…">
+      <input id="q" type="search" inputmode="search" autocomplete="off" placeholder="N° produit, nom, ATC, UCD, fournisseur…">
       <button class="iconbtn" id="lock" title="Verrouiller" aria-label="Verrouiller">🔒</button>
     </div>
     <div class="filters" id="filters">
@@ -110,6 +120,7 @@ a{color:var(--accent)}
       <button class="chip" data-f="MED">Médic.</button>
       <button class="chip" data-f="DM">DM</button>
       <button class="chip" data-f="ALERT">⚠ Sous seuil</button>
+      <button class="chip" data-f="RUPT">⛔ Ruptures</button>
     </div>
   </header>
   <main id="main"></main>
@@ -178,11 +189,56 @@ function typeBadge(p) {
   return p.t.map(t => `<span class="badge b-${t}">${t}</span>`).join(" ");
 }
 
+/* ---------- Ruptures ---------- */
+const RC = () => (DB.meta.rupt_cols || []);
+function rget(row, name) { const i = RC().indexOf(name); return i < 0 ? null : row[i]; }
+function ruptStatus(row) {
+  const raw = rget(row, "type d'information") || "Info", t = norm(raw);
+  if (t.includes("FIN DE RUPTURE")) return {cls: "good", ico: "✓", lab: "Fin de rupture", active: false};
+  if (t.includes("CONTINGENT")) return {cls: "warn", ico: "⚠", lab: "Contingentement", active: true};
+  if (t.includes("ARRET")) return {cls: "crit", ico: "⛔", lab: "Arrêt de commercialisation", active: true};
+  if (t.includes("RUPTURE")) return {cls: "crit", ico: "⛔", lab: raw, active: true};
+  return {cls: "NONE", ico: "ℹ", lab: raw, active: false};
+}
+const rdate = v => (typeof v === "string" && /^\d{4}-\d\d-\d\d$/.test(v)) ? fdate(v) : num(v);
+function ruptSort(a, b) {
+  return (ruptStatus(DB.r[b]).active - ruptStatus(DB.r[a]).active) ||
+    String(rget(DB.r[b], "date de mise a jour") || "").localeCompare(String(rget(DB.r[a], "date de mise a jour") || ""));
+}
+function activeRupt(p) { return (p.r || []).filter(i => ruptStatus(DB.r[i]).active); }
+function ruptBadge(p) {
+  const a = activeRupt(p); if (!a.length) return "";
+  const st = ruptStatus(DB.r[a[0]]); return `<span class="badge b-${st.cls}">${st.ico} ${esc(st.lab)}</span>`;
+}
+let ATC_R = {};
+
+/* ---------- Consommations mensuelles ---------- */
+const MOIS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
+function consoInfo(p) {
+  if (!p.c || !DB.meta.mois || !DB.meta.mois.length) return null;
+  const ref = DB.meta.mvts_au || DB.meta.genere.slice(0, 10);
+  const ry = +ref.slice(0, 4), rm = +ref.slice(5, 7);
+  let ms = DB.meta.mois.map((m, i) => ({m, v: Number(p.c[i + 1]) || 0, y: m <= rm ? ry : ry - 1, part: m === rm}));
+  ms = ms.filter(x => !(x.y < ry && DB.meta.mois_vides && DB.meta.mois_vides.includes(x.m)));
+  ms.sort((a, b) => a.y - b.y || a.m - b.m);
+  const comp = ms.filter(x => !x.part);
+  const days = comp.reduce((a, x) => a + new Date(x.y, x.m, 0).getDate(), 0);
+  const tot = comp.reduce((a, x) => a + x.v, 0);
+  return {ms, tot, n: comp.length, cmj: days ? tot / days : null, moy: comp.length ? tot / comp.length : null, exc: p.c[0]};
+}
+function cmjOf(p) {
+  const ci = consoInfo(p); if (ci && ci.cmj) return ci.cmj;
+  for (const r of p.s) { const v = Number(stockObj(r)["CMJ"]); if (v > 0) return v; }
+  return null;
+}
+
 function buildIndex() {
   IDX = Object.entries(DB.p).map(([id, p]) => {
     const extra = p.s.map(r => { const o = stockObj(r); return [o["Réf. Fournisseur"], o["Intitulé Fournisseur"]].join(" "); }).join(" ");
-    return {id, p, txt: norm([id, p.l, p.a, extra].join(" "))};
+    return {id, p, txt: norm([id, p.l, p.a, extra, (p.u || []).join(" ")].join(" "))};
   });
+  ATC_R = {};
+  (DB.r || []).forEach((row, i) => { const a = rget(row, "ATC"); if (a) (ATC_R[a] ||= []).push(i); });
 }
 
 /* ---------- Recherche ---------- */
@@ -191,14 +247,36 @@ function search(q) {
   let list = IDX;
   if (filter === "MED" || filter === "DM") list = list.filter(x => x.p.t.includes(filter));
   if (filter === "ALERT") list = list.filter(x => isAlert(x.p));
+  if (filter === "RUPT") list = list.filter(x => activeRupt(x.p).length);
   if (toks.length) list = list.filter(x => toks.every(t => x.txt.includes(t)));
   else if (filter === "ALL") return null;
   const qn = norm(q).trim();
   return list.slice().sort((a, b) => (b.id === qn) - (a.id === qn) || (b.p.m.length - a.p.m.length));
 }
 
+function renderRuptList(q) {
+  const toks = norm(q).split(/\s+/).filter(Boolean);
+  let idx = (DB.r || []).map((_, i) => i);
+  if (toks.length) idx = idx.filter(i => { const t = norm(DB.r[i].slice(0, -2).join(" ") + " " + rget(DB.r[i], "_produits").join(" ")); return toks.every(k => t.includes(k)); });
+  idx.sort(ruptSort);
+  const nAct = idx.filter(i => ruptStatus(DB.r[i]).active).length;
+  $("#main").innerHTML = `<div class="info">Tableau des ruptures GCS : ${idx.length} ligne(s), dont ${nAct} en cours. Celles reliées à vos produits (par UCD) sont cliquables.</div>` +
+    idx.map(i => {
+      const row = DB.r[i], st = ruptStatus(row), pids = rget(row, "_produits") || [], alt = rget(row, "_alternative") || [];
+      const inner = `<div class="l">${esc(rget(row, "nom médicament"))}</div>
+        <div class="sub"><span class="badge b-${st.cls}">${st.ico} ${esc(st.lab)}</span><span>UCD ${esc(rget(row, "UCD7"))}</span>
+        <span>${esc(rget(row, "Fournisseur") || "")}</span><span>MAJ ${rdate(rget(row, "date de mise a jour"))}</span>
+        ${pids.length ? `<span class="badge b-MED">N° ${pids.map(esc).join(", ")}</span>` : `<span class="small">non référencé chez vous</span>`}
+        ${alt.length && !pids.length ? `<span class="badge b-good">→ alternative GCS chez vous : N° ${alt.map(esc).join(", ")}</span>` : ""}</div>`;
+      const target = pids[0] || alt[0];
+      return target ? `<button class="res" data-id="${esc(target)}">${inner}</button>` : `<div class="res">${inner}</div>`;
+    }).join("");
+}
+
 function renderSearch() {
-  const q = $("#q").value, res = search(q), m = DB.meta;
+  const q = $("#q").value, m = DB.meta;
+  if (filter === "RUPT" && DB.r && DB.r.length && !norm(q).trim().match(/^\d+$/)) return renderRuptList(q);
+  const res = search(q);
   if (!res) {
     $("#main").innerHTML = `
       <div class="card"><h2>Données</h2>
@@ -213,7 +291,7 @@ function renderSearch() {
   $("#main").innerHTML = `<div class="info">${res.length.toLocaleString("fr-FR")} résultat(s)${res.length > 80 ? " — 80 premiers affichés" : ""}</div>` +
     shown.map(({id, p}) => {
       const st = p.s.length ? `Stock ${num(stockTotal(p))}` : "";
-      const al = isAlert(p) ? `<span class="badge b-crit">⚠ sous seuil</span>` : "";
+      const al = (isAlert(p) ? `<span class="badge b-crit">⚠ sous seuil</span>` : "") + ruptBadge(p);
       return `<button class="res" data-id="${esc(id)}"><div class="l">${esc(p.l || "(sans libellé)")}</div>
         <div class="sub">${typeBadge(p)} <span>N° ${esc(id)}</span>${p.a ? `<span>${esc(p.a)}</span>` : ""}<span>${st}</span>${al}
         ${p.m.length ? `<span>${p.m.length} sortie(s)</span>` : ""}${p.d.length ? `<span>${p.d.length} dotation(s)</span>` : ""}</div></button>`;
@@ -256,11 +334,14 @@ function stockCard(p) {
     const status = ss > 0 && q <= ss ? `<span class="badge b-crit">⚠ Sous seuil sécu</span>`
                  : q === 0 ? `<span class="badge b-warn">Stock nul</span>` : `<span class="badge b-good">✓ OK</span>`;
     const keys = KEYS_MAIN.filter(k => k in o);
+    const cmj = cmjOf(p), cov = cmj ? q / cmj : null, dr = Number(o["Délai Moy Réap"]) || 0;
+    const covTile = cov === null ? "" : `<div class="wide"><div class="k">Couverture du stock (stock ÷ CMJ ${nf.format(cmj)})</div>
+      <div class="v">${cov >= 999 ? "> 999" : nf.format(Math.round(cov))} jours ${dr && cov < dr ? `<span class="badge b-crit">⚠ inférieure au délai de réappro (${dr} j)</span>` : ""}</div></div>`;
     const rest = Object.keys(o).filter(k => k !== "_type" && !keys.includes(k));
     const tel = o["No Tél"] ? `<a href="tel:${esc(String(o["No Tél"]).replace(/\s/g, ""))}">${esc(o["No Tél"])}</a>` : "—";
     const fmt = (k, v) => /^Date/.test(k) ? fdate(v) : num(v);
     return `<div class="card"><h2>Stock ${esc(o._type)}${p.s.length > 1 ? ` <span class="pill">ligne ${i + 1}/${p.s.length}</span>` : ""} ${status}</h2>
-      <div class="kv">${keys.map(k => `<div><div class="k">${esc(k)}</div><div class="v">${fmt(k, o[k])}</div></div>`).join("")}
+      <div class="kv">${covTile}${keys.map(k => `<div><div class="k">${esc(k)}</div><div class="v">${fmt(k, o[k])}</div></div>`).join("")}
         <div class="wide"><div class="k">Fournisseur</div><div class="v" style="font-size:15px">${num(o["Intitulé Fournisseur"])}
           <span class="small">(${num(o["No Fournisseur"])})</span><br><span class="small">${num(o["Point Cde (raison sociale)"])} — ${tel}</span></div></div>
       </div>
@@ -284,7 +365,8 @@ function movesCard(p) {
   M.forEach(x => { const u = byUf[x[2]] ||= {q: 0, n: 0}; u.q += Number(x[1]) || 0; u.n++; });
   const ufs = Object.entries(byUf).sort((a, b) => b[1].q - a[1].q);
   const bars = days.map(d => { const v = byDay[d] || 0;
-    return `<div class="c${v < 0 ? " neg" : ""}" data-d="${d}" data-v="${v}"><i style="height:${Math.abs(v) / max * 100}%"></i></div>`; }).join("");
+    const t = new Date(d + "T12:00").toLocaleDateString("fr-FR", {weekday: "short", day: "2-digit", month: "2-digit"}) + " : <b>" + num(v) + "</b>";
+    return `<div class="c${v < 0 ? " neg" : ""}" data-t="${esc(t)}"><i style="height:${Math.abs(v) / max * 100}%"></i></div>`; }).join("");
   return `<div class="card"><h2>Sorties <span class="pill">${fdate(meta.mvts_du)} → ${fdate(meta.mvts_au)}</span></h2>
     <div class="hero"><div><div class="v">${num(total)}</div><div class="k">quantité nette sortie</div></div>
       <div><div class="v">${nf.format(total / nDays)}</div><div class="k">moyenne / jour</div></div>
@@ -292,7 +374,7 @@ function movesCard(p) {
     <div class="small">Quantité sortie par jour (touchez une barre)</div>
     <div class="chart" role="img" aria-label="Sorties par jour">${bars}</div>
     <div class="axis"><span>${fdate(days[0])}</span><span>${fdate(days[days.length - 1])}</span></div>
-    <div class="tip" id="tip"></div>
+    <div class="tip"></div>
     <table style="margin-top:8px"><tr><th>Service (UF)</th><th class="n">Lignes</th><th class="n">Qté</th></tr>
       ${ufs.map(([u, v]) => `<tr><td>${esc(DB.uf[u] || "")} <span class="uf">${esc(u)}</span></td><td class="n">${v.n}</td><td class="n"><b>${num(v.q)}</b></td></tr>`).join("")}</table>
     <details><summary>Détail des ${M.length} mouvement(s)</summary><table>
@@ -322,26 +404,76 @@ function dotCard(p) {
     </div>`;
 }
 
+function consoCard(p) {
+  const ci = consoInfo(p);
+  if (!ci) return "";
+  const max = Math.max(1, ...ci.ms.map(x => Math.abs(x.v)));
+  const bars = ci.ms.map(x => {
+    const t = `${MOIS[x.m - 1]} ${x.y}${x.part ? " (en cours)" : ""} : <b>${num(x.v)}</b>`;
+    return `<div class="c${x.part ? " part" : ""}${x.v < 0 ? " neg" : ""}" data-t="${esc(t)}"><i style="height:${Math.abs(x.v) / max * 100}%"></i></div>`;
+  }).join("");
+  const first = ci.ms[0], last = ci.ms[ci.ms.length - 1];
+  return `<div class="card"><h2>Consommations mensuelles <span class="pill">${MOIS[first.m - 1]} ${first.y} → ${MOIS[last.m - 1]} ${last.y}</span></h2>
+    <div class="hero"><div><div class="v">${num(ci.exc)}</div><div class="k">conso exercice en cours</div></div>
+      <div><div class="v">${ci.moy === null ? "—" : nf.format(Math.round(ci.moy))}</div><div class="k">moyenne / mois (${ci.n} mois complets)</div></div>
+      <div><div class="v">${ci.cmj === null ? "—" : nf.format(ci.cmj)}</div><div class="k">CMJ</div></div></div>
+    <div class="small">Quantité consommée par mois (touchez une barre ; mois en cours en clair)</div>
+    <div class="chart">${bars}</div>
+    <div class="mlabels">${ci.ms.map(x => `<span>${MOIS[x.m - 1][0].toUpperCase()}</span>`).join("")}</div>
+    <div class="tip"></div></div>`;
+}
+
+function ruptBlock(i, withProducts) {
+  const row = DB.r[i], st = ruptStatus(row), g = n => rget(row, n);
+  const item = (lab, v, f = num) => (v === null || v === undefined || v === "") ? "" : `<dt>${esc(lab)}</dt><dd>${f(v)}</dd>`;
+  const prodLink = id => { const q = DB.p[id]; return `<a href="#p=${encodeURIComponent(id)}">N° ${esc(id)} — ${esc(q.l)}${q.s.length ? ` (stock ${num(stockTotal(q))})` : ""}</a>`; };
+  const alt = g("_alternative") || [];
+  const hasAlt = g("spécialité choisie") || g("laboratoire choisi") || g("UCD choisie");
+  return `<div class="rupt ${st.cls}">
+    <div class="h"><span class="badge b-${st.cls}">${st.ico} ${esc(st.lab)}</span><b>${esc(g("information") || "")}</b></div>
+    <div class="small">${esc(g("nom médicament"))} · UCD ${esc(g("UCD7"))} · ${esc(g("Fournisseur") || "")}</div>
+    <dl>${item("1re saisie", g("date 1ere saisie"), rdate)}${item("Mise à jour", g("date de mise a jour"), rdate)}
+      ${item("Retour prévu", g("semaine de retour prévue"), rdate)}${item("Retour effectif", g("semaine de retour effective"), rdate)}
+      ${item("Reliquats", g("gestion reliquat par le fournisseur"))}${item("Source", g("support de l'information"))}
+      ${item("Proposition labo", g("proposition substitution proposée par le laboratoire"))}${item("Acceptée GCS", g("proposition accéptée par le GCS"))}
+      ${item("Suite GCS", g("suite donnée par le GCS"))}${item("Info GCS", g("information GCS si pas d'offre de prix disponible"))}
+      ${item("Lot GCS", g("numéro de lot") ? `${g("numéro de lot")} — ${g("libellé du lot GCS") || ""}` : null)}${item("Marché", g("numéro marché GCS") ? `${g("numéro marché GCS")} (${g("consultation") || ""})` : null)}</dl>
+    ${hasAlt ? `<div class="alt"><b>Alternative retenue par le GCS</b><br>${esc(g("spécialité choisie") || "")} — ${esc(g("laboratoire choisi") || "")}
+      <br><span class="small">UCD ${esc(g("UCD choisie") || "—")} · prix ${num(g("prix choisi"))} · offre valable jusqu'au ${rdate(g("fin validité offre choisie"))}</span>
+      ${alt.length ? alt.map(prodLink).join("") : `<div class="small">Cette alternative n'est pas référencée chez vous.</div>`}</div>` : ""}
+    ${withProducts ? (g("_produits") || []).map(prodLink).join("") : ""}
+  </div>`;
+}
+
+function ruptCard(p, id) {
+  const own = (p.r || []).concat((DB.r || []).map((r, i) => i).filter(i => (rget(DB.r[i], "_alternative") || []).includes(id) && !(p.r || []).includes(i))).sort(ruptSort);
+  const same = (p.a && ATC_R[p.a] || []).filter(i => !own.includes(i) && ruptStatus(DB.r[i]).active).sort(ruptSort);
+  if (!own.length && !same.length) return "";
+  return `<div class="card"><h2>Ruptures / contingentements <span class="pill">tableau GCS</span></h2>
+    ${own.length ? own.map(i => ruptBlock(i, false)).join("") : `<div class="empty">Aucune rupture signalée pour ce produit (UCD).</div>`}
+    ${same.length ? `<details${own.length ? "" : " open"}><summary>${same.length} autre(s) rupture(s) en cours sur la même molécule (ATC ${esc(p.a)})</summary>
+      ${same.map(i => ruptBlock(i, true)).join("")}</details>` : ""}</div>`;
+}
+
 function renderProduct(id) {
   const p = DB.p[id];
   $("#main").innerHTML = `<button class="back">← Retour</button>
-    <div class="card"><div>${typeBadge(p)} ${isAlert(p) ? `<span class="badge b-crit">⚠ sous seuil</span>` : ""}</div>
+    <div class="card"><div>${typeBadge(p)} ${isAlert(p) ? `<span class="badge b-crit">⚠ sous seuil</span>` : ""} ${ruptBadge(p)}</div>
       <div class="title">${esc(p.l || "(sans libellé)")}</div>
-      <div class="small">N° produit <b>${esc(id)}</b>${p.a ? ` · ATC <b>${esc(p.a)}</b>` : ""}${p.d[0] && p.d[0][4] ? ` · UCD ${esc(p.d[0][4])}` : ""}</div></div>
-    ${stockCard(p)}${movesCard(p)}${dotCard(p)}`;
+      <div class="small">N° produit <b>${esc(id)}</b>${p.a ? ` · ATC <b>${esc(p.a)}</b>` : ""}${(p.u || []).length ? ` · UCD <b>${p.u.map(esc).join(", ")}</b>` : ""}</div></div>
+    ${ruptCard(p, id)}${stockCard(p)}${consoCard(p)}${movesCard(p)}${dotCard(p)}`;
   window.scrollTo(0, 0);
-  const chart = document.querySelector(".chart");
-  if (chart) {
+  document.querySelectorAll(".chart").forEach(chart => {
+    const tip = chart.parentElement.querySelector(".tip");
     const show = e => {
       const pt = e.touches ? e.touches[0] : e;
       const el = document.elementFromPoint(pt.clientX, pt.clientY);
       const c = el && el.closest(".c"); if (!c || !chart.contains(c)) return;
       chart.querySelectorAll(".sel").forEach(x => x.classList.remove("sel")); c.classList.add("sel");
-      const d = new Date(c.dataset.d + "T12:00");
-      $("#tip").innerHTML = `${d.toLocaleDateString("fr-FR", {weekday: "short", day: "2-digit", month: "2-digit"})} : <b>${num(Number(c.dataset.v))}</b>`;
+      tip.innerHTML = c.dataset.t;
     };
     chart.addEventListener("click", show); chart.addEventListener("mousemove", show); chart.addEventListener("touchmove", show, {passive: true});
-  }
+  });
 }
 
 /* ---------- Démarrage ---------- */

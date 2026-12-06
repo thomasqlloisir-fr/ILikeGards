@@ -22,6 +22,11 @@ git add docs/data.enc && git commit -m "Mise à jour données" && git push
 Les fichiers sont reconnus par leurs colonnes (`Qté Stock (pr4)`, `Date Mouvement (mvs)`,
 `Prévision Conso (cat)`), la clé commune est `No Produit (pr)`.
 
+## Mise à jour automatique (poste de l'hôpital)
+
+Le dossier `auto/` permet à un poste du réseau de lire les exports programmés, de chiffrer
+et d'envoyer `docs/data.enc` toutes les heures. Voir **[auto/INSTALLATION.md](auto/INSTALLATION.md)**.
+
 ## Sur le téléphone
 
 Ouvrir l'adresse GitHub Pages dans Chrome → menu ⋮ → **Ajouter à l'écran d'accueil**.

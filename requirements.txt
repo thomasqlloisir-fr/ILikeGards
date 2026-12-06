@@ -1,3 +1,6 @@
 pandas
 openpyxl
 cryptography
+requests
+keyring
+truststore
